@@ -1,0 +1,119 @@
+name: Temporary no-symlinks proof (fork only)
+on:
+    push:
+        branches: [tmp-1805-proof]
+permissions:
+    contents: read
+jobs:
+    privilege:
+        runs-on: windows-latest
+        timeout-minutes: 30
+        steps:
+            - uses: actions/checkout@v6
+            - name: Runner account
+              shell: pwsh
+              run: |
+                  whoami /priv | Select-String SymbolicLink
+                  whoami /groups | Select-String 'S-1-5-32-544|Mandatory Label'
+                  Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' -ErrorAction SilentlyContinue | Format-List AllowDevelopmentWithoutDevLicense
+                  Get-PSDrive -PSProvider FileSystem | Format-Table Name,Used,Free
+            - name: A standard user without Developer Mode
+              shell: pwsh
+              run: |
+                  reg add 'HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock' /t REG_DWORD /f /v AllowDevelopmentWithoutDevLicense /d 0
+                  $pw = 'P!' + [guid]::NewGuid().ToString()
+                  $sec = ConvertTo-SecureString $pw -AsPlainText -Force
+                  New-LocalUser -Name plain -Password $sec | Out-Null
+                  Add-LocalGroupMember -Group Users -Member plain
+                  $cred = [pscredential]::new("$env:COMPUTERNAME\plain", $sec)
+                  New-Item -ItemType Directory C:\t\app, C:\t\bin | Out-Null
+                  $v = (Get-Content .bazelversion)[0]
+                  curl.exe -sSfL -o C:\t\bin\bazel.exe "https://github.com/bazelbuild/bazel/releases/download/$v/bazel-$v-windows-x86_64.exe"
+                  git archive -o C:\t\rp.tar HEAD
+                  New-Item -ItemType Directory C:\t\rules_py | Out-Null
+                  tar -xf C:\t\rp.tar -C C:\t\rules_py --exclude=e2e --exclude=examples
+                  @'
+                  bazel_dep(name = "rules_py")
+                  local_path_override(module_name = "rules_py", path = "C:/t/rules_py")
+                  interpreters = use_extension("@rules_py//py:extensions.bzl", "python_interpreters")
+                  interpreters.toolchain(python_version = "3.13")
+                  use_repo(interpreters, "python_interpreters")
+                  register_toolchains("@python_interpreters//:all")
+                  '@ | Set-Content C:\t\app\MODULE.bazel
+                  @'
+                  load("@rules_py//py:defs.bzl", "py_test")
+                  py_test(name = "t", srcs = ["t.py"])
+                  '@ | Set-Content C:\t\app\BUILD.bazel
+                  'print("ok")' | Set-Content C:\t\app\t.py
+                  @'
+                  @echo off
+                  set USERPROFILE=C:\t\home
+                  set TEMP=C:\t\tmp
+                  set TMP=C:\t\tmp
+                  set HOME=C:\t\home
+                  set BAZEL_SH=C:\Program Files\Git\bin\bash.exe
+                  mkdir C:\t\home C:\t\tmp
+                  cd /d C:\t\app
+                  whoami
+                  whoami /priv
+                  echo x> C:\t\tmp\target.txt
+                  mklink C:\t\tmp\link.txt C:\t\tmp\target.txt
+                  echo mklink exit %ERRORLEVEL%
+                  call :one "defaults" --nowindows_enable_symlinks --noenable_runfiles
+                  call :one "runfiles only" --nowindows_enable_symlinks --enable_runfiles
+                  call :one "symlinks flag and runfiles" --windows_enable_symlinks --enable_runfiles
+                  exit /b 0
+                  :one
+                  echo ===== %~1: %2 test %3
+                  C:\t\bin\bazel.exe --output_user_root=C:/t/o %2 test %3 --test_output=errors --show_progress_rate_limit=60 --curses=no //:t
+                  echo ===== %~1: exit %ERRORLEVEL%
+                  C:\t\bin\bazel.exe --output_user_root=C:/t/o %2 clean
+                  C:\t\bin\bazel.exe --output_user_root=C:/t/o %2 shutdown
+                  exit /b 0
+                  '@ | Set-Content C:\t\run.cmd
+                  icacls C:\t /grant 'plain:(OI)(CI)F' /T /Q
+                  $p = Start-Process cmd.exe -ArgumentList '/c C:\t\run.cmd > C:\t\log.txt 2>&1' -Credential $cred -WorkingDirectory C:\t -PassThru
+                  $p.WaitForExit(20 * 60 * 1000) | Out-Null
+                  Get-Content C:\t\log.txt
+
+    tests:
+        name: tests (${{ matrix.name }})
+        runs-on: windows-latest
+        timeout-minutes: 60
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { name: "symlinks, runfiles", startup: "--windows_enable_symlinks", runfiles: "--enable_runfiles", shard: 0, shards: 1 }
+                    - { name: "defaults", startup: "--nowindows_enable_symlinks", runfiles: "--noenable_runfiles", shard: 0, shards: 1 }
+                    - { name: "no symlinks, runfiles, all", startup: "--nowindows_enable_symlinks", runfiles: "--enable_runfiles", shard: 0, shards: 1 }
+                    - { name: "no symlinks, runfiles, 1 of 4", startup: "--nowindows_enable_symlinks", runfiles: "--enable_runfiles", shard: 0, shards: 4 }
+                    - { name: "no symlinks, runfiles, 2 of 4", startup: "--nowindows_enable_symlinks", runfiles: "--enable_runfiles", shard: 1, shards: 4 }
+                    - { name: "no symlinks, runfiles, 3 of 4", startup: "--nowindows_enable_symlinks", runfiles: "--enable_runfiles", shard: 2, shards: 4 }
+                    - { name: "no symlinks, runfiles, 4 of 4", startup: "--nowindows_enable_symlinks", runfiles: "--enable_runfiles", shard: 3, shards: 4 }
+        env:
+            MSYS_NO_PATHCONV: "1"
+            MSYS2_ARG_CONV_EXCL: "*"
+            STARTUP: --output_user_root=C:/b --output_base=C:/b/o ${{ matrix.startup }}
+        steps:
+            - uses: actions/checkout@v6
+            - name: Test
+              shell: bash
+              run: |
+                  df -h /c || true
+                  targets=//...
+                  if [ ${{ matrix.shards }} -gt 1 ]; then
+                      bazel $STARTUP query --lockfile_mode=error 'tests(//...) except attr(tags, "skip-on-bazel8|skip-on-windows", //...)' 2>q.log | tr -d '\r' | sort \
+                          | awk 'NR % ${{ matrix.shards }} == ${{ matrix.shard }}' > "$RUNNER_TEMP/targets.txt" || { tail -20 q.log; exit 1; }
+                      wc -l "$RUNNER_TEMP/targets.txt"
+                      targets="--target_pattern_file=$(cygpath -m "$RUNNER_TEMP/targets.txt")"
+                  fi
+                  sep=--; [ "$targets" = //... ] || sep=
+                  status=0
+                  bazel $STARTUP test --build_tests_only ${{ matrix.runfiles }} \
+                      --experimental_output_paths=off --@rules_py//py:type_check=false \
+                      --extra_toolchains=@@rules_cc++cc_configure_extension+local_config_cc_toolchains//:cc-toolchain-x64_windows \
+                      --test_tag_filters=-skip-on-bazel8,-skip-on-windows --lockfile_mode=error \
+                      --keep_going --curses=no --show_progress_rate_limit=60 --test_summary=short $sep "$targets" || status=$?
+                  df -h /c || true
+                  exit $status
