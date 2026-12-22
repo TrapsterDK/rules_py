@@ -36,24 +36,17 @@ jobs:
             matrix:
                 include:
                     # Bazel's default: outputs of `ctx.actions.symlink` are
-                    # copies, as they are on a remote execution worker. Every
-                    # runfiles tree then has its own copy of the interpreter,
-                    # and those of `//...` fill the runner's disk.
+                    # copies, as they are on a remote execution worker.
                     - files: copies
                       startup: "--nowindows_enable_symlinks"
-                      targets: >-
-                          //py/private/py_venv/...
-                          //py/tests/data-files/...
-                          //py/tests/interpreter-options/...
-                          //py/tests/windows-venv-regular-files/...
                     - files: symlinks
                       startup: "--windows_enable_symlinks"
-                      targets: //...
         env:
-            # Startup flags: short output paths under C:/b (overrides
+            # Startup flags: short output paths under D:/b (overrides
             # setup-bazel's default output_base), and whether symlink actions
-            # make real NTFS symlinks.
-            STARTUP: --output_user_root=C:/b --output_base=C:/b/o ${{ matrix.startup }}
+            # make real NTFS symlinks. Without symlinks every runfiles tree has
+            # its own copy of the interpreter, which C: has no room for.
+            STARTUP: --output_user_root=D:/b --output_base=D:/b/o ${{ matrix.startup }}
             # Build flags: disable path mapping (unsupported without
             # sandboxing), disable ty type_check (empty_python lacks
             # Lib/site-packages), and prefer local MSVC over dev @llvm mingw
@@ -74,6 +67,11 @@ jobs:
                   bazelisk-cache: true
                   disk-cache: test-windows-${{ matrix.files }}
                   repository-cache: true
+            # Bazel starts programs with long paths by their short (8.3) names,
+            # which Windows doesn't create on D: by default.
+            - name: Enable short file names on D
+              shell: pwsh
+              run: fsutil 8dot3name set D: 0
             # The next two steps run first: in the last step the binaries they
             # start are also top-level targets, and Bazel would build the
             # runfiles that these tests must do without.
@@ -87,4 +85,4 @@ jobs:
             - name: Test
               if: ${{ !cancelled() }}
               shell: bash
-              run: bazel $STARTUP test $FLAGS --enable_runfiles --keep_going -- ${{ matrix.targets }}
+              run: bazel $STARTUP test $FLAGS --enable_runfiles --keep_going -- //...
