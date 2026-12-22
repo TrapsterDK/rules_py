@@ -72,7 +72,7 @@ jobs:
             # which Windows doesn't create on D: by default.
             - name: Enable short file names on D
               shell: pwsh
-              run: fsutil 8dot3name set D: 0
+              run: "fsutil 8dot3name set D: 0"
             # The next two steps run first: in the last step the binaries they
             # start are also top-level targets, and Bazel would build the
             # runfiles that these tests must do without.
