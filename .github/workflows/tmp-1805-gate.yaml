@@ -1,0 +1,83 @@
+name: Temporary gate proof (fork only)
+on:
+    push:
+        branches: [tmp-1805-gate-windows]
+permissions:
+    id-token: write
+jobs:
+    windows-gate:
+        runs-on: ubuntu-latest
+        outputs:
+            run: ${{ steps.gate.outputs.run }}
+        steps:
+            - uses: actions/checkout@v6
+              with:
+                # On a PR, HEAD is its merge commit and HEAD^1 the base branch.
+                fetch-depth: 2
+            - name: Decide whether to run Windows
+              id: gate
+              env:
+                  REQUESTED: >-
+                      ${{ (github.event_name == 'workflow_dispatch' && inputs.windows)
+                          || contains(github.head_ref || github.ref_name, 'windows')
+                          || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'ci:windows')) }}
+              run: |
+                set -euo pipefail
+                run="${REQUESTED}"
+                if [ "${GITHUB_EVENT_NAME}" = "pull_request" ]; then
+                    changed=$(git diff --name-only HEAD^1 HEAD -- py/private/py_venv py/private/interpreter)
+                    if [ -n "${changed}" ]; then
+                        echo "${changed}"
+                        run=true
+                    fi
+                fi
+                echo "run=${run}" | tee -a "${GITHUB_OUTPUT}"
+
+    test-windows:
+        needs: windows-gate
+        if: ${{ needs.windows-gate.outputs.run == 'true' }}
+        uses: ./.github/workflows/test-windows.yaml
+
+    test-all:
+        name: test-all
+        runs-on: ubuntu-latest
+        needs: [windows-gate, test-windows]
+        if: always()
+        steps:
+            - name: All required jobs succeeded
+              env:
+                  NEEDS: ${{ toJSON(needs) }}
+                  # Same conditions as the darwin/windows jobs' `if`: where a
+                  # pipeline is gated on, a skipped job means its upstream
+                  # build failed or was cancelled, and must fail here.
+                  # Off the gated branches, skipped is the only expected result.
+                  DARWIN_GATED: ${{ github.ref_name == 'main' || contains(github.head_ref || github.ref_name, 'macos') }}
+                  WINDOWS_GATED: ${{ needs.windows-gate.outputs.run }}
+              run: |
+                set -euo pipefail
+                names=$(jq -r 'keys[]' <<<"${NEEDS}")
+                [ -n "${names}" ]
+                status=0
+                for name in ${names}; do
+                    result=$(jq -r --arg n "${name}" '.[$n].result' <<<"${NEEDS}")
+                    case "${name}:${result}" in
+                        *:success) ;;
+                        crossbuild-run-darwin-built:skipped|test-darwin:skipped)
+                            if [ "${DARWIN_GATED}" = "true" ]; then
+                                echo "${name} was skipped although the darwin pipeline is gated on: its upstream build did not succeed"
+                                status=1
+                            fi
+                            ;;
+                        test-windows:skipped)
+                            if [ "${WINDOWS_GATED}" = "true" ]; then
+                                echo "${name} was skipped although the windows pipeline is gated on"
+                                status=1
+                            fi
+                            ;;
+                        *)
+                            echo "Required job did not succeed: ${name}=${result}"
+                            status=1
+                            ;;
+                    esac
+                done
+                exit "${status}"
