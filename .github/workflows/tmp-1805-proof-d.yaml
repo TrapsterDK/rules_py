@@ -1,0 +1,37 @@
+name: Temporary no-symlinks proof on D (fork only)
+on:
+    push:
+        branches: [tmp-1805-proof-d]
+permissions:
+    contents: read
+jobs:
+    tests:
+        name: ${{ matrix.name }}
+        runs-on: windows-latest
+        timeout-minutes: 60
+        strategy:
+            fail-fast: false
+            matrix:
+                include:
+                    - { name: "main, no symlinks, runfiles", ref: 6d92a463f72e3aa58f5a04eaa5da4555fd38c767, runfiles: "--enable_runfiles" }
+                    - { name: "PR 1806, no symlinks, runfiles", ref: deeedb28615ca746753321dcad15efa77b9f1739, runfiles: "--enable_runfiles" }
+                    - { name: "PR 1806, defaults", ref: deeedb28615ca746753321dcad15efa77b9f1739, runfiles: "--noenable_runfiles" }
+        env:
+            MSYS_NO_PATHCONV: "1"
+            MSYS2_ARG_CONV_EXCL: "*"
+        steps:
+            - uses: actions/checkout@v6
+              with:
+                  ref: ${{ matrix.ref }}
+            - name: Test
+              shell: bash
+              run: |
+                  df -h /c /d
+                  status=0
+                  bazel --output_user_root=D:/b --output_base=D:/b/o --nowindows_enable_symlinks test --build_tests_only ${{ matrix.runfiles }} \
+                      --experimental_output_paths=off --@rules_py//py:type_check=false \
+                      --extra_toolchains=@@rules_cc++cc_configure_extension+local_config_cc_toolchains//:cc-toolchain-x64_windows \
+                      --test_tag_filters=-skip-on-bazel8,-skip-on-windows --lockfile_mode=error \
+                      --keep_going --curses=no --show_progress_rate_limit=60 --test_summary=short -- //... || status=$?
+                  df -h /c /d
+                  exit $status
