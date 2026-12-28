@@ -1,0 +1,6 @@
+interpreter_stdlib_bytecode = use_extension("//interpreter-stdlib-bytecode:repositories.bzl", "stdlib_bytecode")
+use_repo(
+    interpreter_stdlib_bytecode,
+    "stdlib_bytecode_linux",
+    "stdlib_bytecode_windows",
+)

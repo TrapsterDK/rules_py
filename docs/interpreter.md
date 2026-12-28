@@ -48,6 +48,15 @@ standard library, because an attribute cannot change the configuration of
 the toolchain. Build actions run the exec-tools interpreter, which compiles
 this bytecode and therefore does not carry it.
 
+A module extension that declares `python_interpreter` itself can set
+`bytecode_compilers`: for each host triple, the `[url, sha256]` of an archive
+of the same Python version. The repository rule then compiles the standard
+library to unchecked-hash bytecode with the host's archive, so the bytecode
+sits beside the real sources and every process reads it, in sandboxes and
+runfiles too. The bytecode is the same whichever host compiled it. The
+repository then leaves out the bundled pip, and the flag above adds nothing
+to its runtime.
+
 ## Quickstart
 
 ```starlark
