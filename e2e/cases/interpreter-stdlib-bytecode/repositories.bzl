@@ -21,6 +21,7 @@ def _stdlib_bytecode_impl(module_ctx):
     }.items():
         python_interpreter(
             name = name,
+            abi_flags = "",
             bytecode_compilers = {
                 triple: [_URL.format(_VERSION, triple), sha256]
                 for triple, sha256 in _SHA256.items()
