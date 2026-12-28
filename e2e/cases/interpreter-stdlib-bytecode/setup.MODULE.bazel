@@ -1,3 +1,7 @@
+# The BUILD file of an interpreter repository loads from rules_python, which has
+# to be visible to the module whose extension declares the repository.
+bazel_dep(name = "rules_python", version = "1.9.0")
+
 interpreter_stdlib_bytecode = use_extension("//interpreter-stdlib-bytecode:repositories.bzl", "stdlib_bytecode")
 use_repo(
     interpreter_stdlib_bytecode,
